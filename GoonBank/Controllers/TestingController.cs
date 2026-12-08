@@ -89,7 +89,7 @@ public class TestingController : ControllerBase
 
         // 3. Transactions
         var transactions = await _dbContext.Transactions
-            .Where(t => t.SourceAccountId == id || t.TargetAccountId == id)
+            .Where(t => t.SourceAccountId == id || t.TargetAccountNo == account.AccountNo)
             .ToListAsync();
         _dbContext.Transactions.RemoveRange(transactions);
 

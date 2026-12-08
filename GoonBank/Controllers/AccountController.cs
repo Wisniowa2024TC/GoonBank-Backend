@@ -119,7 +119,7 @@ public class AccountController : ControllerBase
         if (pageSize > 200) pageSize = 200;
 
         var transactions = await _dbContext.Transactions
-            .Where(t => t.SourceAccountId == id || t.TargetAccountId == id)
+            .Where(t => t.SourceAccountId == id || t.TargetAccountNo == account.AccountNo)
             .OrderByDescending(t => t.CreatedAt)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)

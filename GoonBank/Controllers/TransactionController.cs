@@ -35,9 +35,26 @@ public class TransactionController : ControllerBase
         }
 
         var currentUserId = User.GetAccountId();
-        if (currentUserId != transaction.SourceAccountId && currentUserId != transaction.TargetAccountId)
+        if (currentUserId != transaction.SourceAccountId)
         {
-            return Forbid();
+            if (string.IsNullOrWhiteSpace(transaction.TargetAccountNo))
+            {
+                return Forbid();
+            }
+
+            var currentUserAccountNo = User.GetAccountNo();
+            if (string.IsNullOrEmpty(currentUserAccountNo) && !string.IsNullOrEmpty(currentUserId))
+            {
+                currentUserAccountNo = await _dbContext.Accounts
+                    .Where(a => a.AccountId == currentUserId)
+                    .Select(a => a.AccountNo)
+                    .FirstOrDefaultAsync();
+            }
+
+            if (!string.Equals(currentUserAccountNo, transaction.TargetAccountNo, StringComparison.Ordinal))
+            {
+                return Forbid();
+            }
         }
 
         return Ok(transaction);
@@ -52,6 +69,11 @@ public class TransactionController : ControllerBase
             return Forbid();
         }
 
+        if (request.TransactionType == TransactionType.Blih)
+        {
+            return BadRequest(new { message = "BLIH transactions must be created through the BLIH payment flow." });
+        }
+
         var sourceAccount = await _dbContext.Accounts.FindAsync(request.SourceAccountId);
         if (sourceAccount == null)
         {
@@ -63,10 +85,24 @@ public class TransactionController : ControllerBase
             return BadRequest(new { message = $"Source account is not active (status: {sourceAccount.Status})." });
         }
 
-        // Validate target account for transfers
+        string? normalizedTargetAccountNo = null;
+
+        // Validate target account for transfers by account number
         if (request.TransactionType == TransactionType.Transfer)
         {
-            var targetAccount = await _dbContext.Accounts.FindAsync(request.TargetAccountId);
+            normalizedTargetAccountNo = request.TargetAccountNo?.Trim();
+            if (string.IsNullOrWhiteSpace(normalizedTargetAccountNo))
+            {
+                return BadRequest(new { message = "Target account number is required for transfers." });
+            }
+
+            if (string.Equals(sourceAccount.AccountNo, normalizedTargetAccountNo, StringComparison.Ordinal))
+            {
+                return BadRequest(new { message = "Source and target accounts must differ." });
+            }
+
+            var targetAccount = await _dbContext.Accounts
+                .FirstOrDefaultAsync(a => a.AccountNo == normalizedTargetAccountNo);
             if (targetAccount == null)
             {
                 return BadRequest(new { message = "Target account not found." });
@@ -88,7 +124,7 @@ public class TransactionController : ControllerBase
             TransactionId = Guid.NewGuid().ToString(),
             Amount = request.Amount,
             SourceAccountId = request.SourceAccountId,
-            TargetAccountId = request.TargetAccountId,
+            TargetAccountNo = normalizedTargetAccountNo,
             Type = request.TransactionType,
             Title = request.Description,
             Status = TransactionStatus.Pending,
@@ -104,7 +140,7 @@ public class TransactionController : ControllerBase
             AuditAction.Create,
             ActorType.Customer,
             customerId: sourceAccount.AccountId,
-            details: new { transaction.Amount, transaction.Type, transaction.SourceAccountId, transaction.TargetAccountId });
+            details: new { transaction.Amount, transaction.Type, transaction.SourceAccountId, transaction.TargetAccountNo });
 
         return CreatedAtAction(nameof(GetTransaction), new { id = transaction.TransactionId }, transaction);
     }
@@ -235,35 +271,34 @@ public class TransactionController : ControllerBase
                 {
                     if (sourceAccount.Balance < transaction.Amount)
                     {
-                        transaction.Status = TransactionStatus.Failed;
-                        await _dbContext.SaveChangesAsync();
-                        await dbTransaction.CommitAsync();
-                        return BadRequest(new { message = "Transaction amount exceeds account balance." });
+                        return await FailTransactionAsync(transaction, dbTransaction, "Transaction amount exceeds account balance.");
                     }
 
-                    var targetAccount = await _dbContext.Accounts.FindAsync(transaction.TargetAccountId);
+                    if (string.IsNullOrWhiteSpace(transaction.TargetAccountNo))
+                    {
+                        return await FailTransactionAsync(transaction, dbTransaction, "Target account number is missing.");
+                    }
+
+                    if (string.Equals(sourceAccount.AccountNo, transaction.TargetAccountNo, StringComparison.Ordinal))
+                    {
+                        return await FailTransactionAsync(transaction, dbTransaction, "Source and target accounts must differ.");
+                    }
+
+                    var targetAccount = await _dbContext.Accounts
+                        .FirstOrDefaultAsync(a => a.AccountNo == transaction.TargetAccountNo);
                     if (targetAccount == null)
                     {
-                        transaction.Status = TransactionStatus.Failed;
-                        await _dbContext.SaveChangesAsync();
-                        await dbTransaction.CommitAsync();
-                        return BadRequest(new { message = "Target account not found." });
+                        return await FailTransactionAsync(transaction, dbTransaction, "Target account not found.");
                     }
 
                     if (targetAccount.Status != AccountStatus.Active)
                     {
-                        transaction.Status = TransactionStatus.Failed;
-                        await _dbContext.SaveChangesAsync();
-                        await dbTransaction.CommitAsync();
-                        return BadRequest(new { message = $"Target account is not active (status: {targetAccount.Status})." });
+                        return await FailTransactionAsync(transaction, dbTransaction, $"Target account is not active (status: {targetAccount.Status}).");
                     }
 
                     if (!string.Equals(sourceAccount.Currency, targetAccount.Currency, StringComparison.OrdinalIgnoreCase))
                     {
-                        transaction.Status = TransactionStatus.Failed;
-                        await _dbContext.SaveChangesAsync();
-                        await dbTransaction.CommitAsync();
-                        return BadRequest(new { message = $"Currency mismatch between accounts ({sourceAccount.Currency} vs {targetAccount.Currency})." });
+                        return await FailTransactionAsync(transaction, dbTransaction, $"Currency mismatch between accounts ({sourceAccount.Currency} vs {targetAccount.Currency}).");
                     }
 
                     sourceAccount.Balance -= transaction.Amount;
@@ -279,20 +314,14 @@ public class TransactionController : ControllerBase
                 {
                     if (sourceAccount.Balance < transaction.Amount)
                     {
-                        transaction.Status = TransactionStatus.Failed;
-                        await _dbContext.SaveChangesAsync();
-                        await dbTransaction.CommitAsync();
-                        return BadRequest(new { message = "Transaction amount exceeds account balance." });
+                        return await FailTransactionAsync(transaction, dbTransaction, "Transaction amount exceeds account balance.");
                     }
 
                     sourceAccount.Balance -= transaction.Amount;
                     break;
                 }
                 default:
-                    transaction.Status = TransactionStatus.Failed;
-                    await _dbContext.SaveChangesAsync();
-                    await dbTransaction.CommitAsync();
-                    return BadRequest(new { message = "Transaction type not supported." });
+                    return await FailTransactionAsync(transaction, dbTransaction, "Transaction type not supported.");
             }
 
             transaction.Status = TransactionStatus.Completed;
@@ -313,5 +342,16 @@ public class TransactionController : ControllerBase
             await dbTransaction.RollbackAsync();
             throw;
         }
+    }
+
+    private async Task<IActionResult> FailTransactionAsync(
+        MoneyTransaction transaction,
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction dbTransaction,
+        string message)
+    {
+        transaction.Status = TransactionStatus.Failed;
+        await _dbContext.SaveChangesAsync();
+        await dbTransaction.CommitAsync();
+        return BadRequest(new { message });
     }
 }

@@ -10,4 +10,9 @@ public static class ClaimsPrincipalExtensions
             ?? user.FindFirst("account_id")?.Value
             ?? user.FindFirst("sub")?.Value;
     }
+
+    public static string? GetAccountNo(this ClaimsPrincipal user)
+    {
+        return user.FindFirst("account_no")?.Value;
+    }
 }

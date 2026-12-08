@@ -5,9 +5,10 @@ namespace GoonBank.DTOs;
 
 public class CreateTransactionRequest : IValidatableObject
 {
+    [Required]
     public required string SourceAccountId { get; set; } = default!;
 
-    public string? TargetAccountId { get; set; }
+    public string? TargetAccountNo { get; set; }
 
     [Range(0.01, 1_000_000_000, ErrorMessage = "Amount must be greater than 0.")]
     public decimal Amount { get; set; }
@@ -24,12 +25,23 @@ public class CreateTransactionRequest : IValidatableObject
             yield return new ValidationResult(
                 "Amount can have at most 2 decimal places.", new[] { nameof(Amount) });
 
-        if (TransactionType != TransactionType.Transfer) yield break;
-        if (string.IsNullOrWhiteSpace(TargetAccountId))
+        if (TransactionType == TransactionType.Blih)
+        {
             yield return new ValidationResult(
-                "Target account is required for transfers.", new[] { nameof(TargetAccountId) });
-        else if (TargetAccountId == SourceAccountId)
+                "BLIH transactions must be created through the BLIH payment flow.", new[] { nameof(TransactionType) });
+            yield break;
+        }
+
+        if (TransactionType == TransactionType.Transfer)
+        {
+            if (string.IsNullOrWhiteSpace(TargetAccountNo))
+                yield return new ValidationResult(
+                    "Target account number is required for transfers.", new[] { nameof(TargetAccountNo) });
+        }
+        else if (!string.IsNullOrWhiteSpace(TargetAccountNo))
+        {
             yield return new ValidationResult(
-                "Source and target accounts must differ.", new[] { nameof(TargetAccountId) });
+                "Target account number must not be specified for deposits or withdrawals.", new[] { nameof(TargetAccountNo) });
+        }
     }
 }

@@ -250,8 +250,9 @@ public class BlihController : ControllerBase
             payment.Status = BlihPaymentStatus.Approved;
             payment.CompletedAt = DateTime.UtcNow;
 
-            // Credit merchant if they hold an account in the bank
-            var merchantAccount = await _dbContext.Accounts.FindAsync(payment.MerchantId);
+            // Credit merchant if they hold an account in the bank (match by AccountId or AccountNo)
+            var merchantAccount = await _dbContext.Accounts.FirstOrDefaultAsync(a =>
+                a.AccountId == payment.MerchantId || a.AccountNo == payment.MerchantId);
             if (merchantAccount != null && merchantAccount.Status == AccountStatus.Active)
             {
                 merchantAccount.Balance += payment.Amount;
@@ -262,7 +263,7 @@ public class BlihController : ControllerBase
             {
                 TransactionId = payment.TransactionId,
                 SourceAccountId = account.AccountId,
-                TargetAccountId = payment.MerchantId,
+                TargetAccountNo = merchantAccount?.AccountNo ?? payment.MerchantId,
                 Amount = payment.Amount,
                 Type = TransactionType.Blih,
                 Status = TransactionStatus.Completed,

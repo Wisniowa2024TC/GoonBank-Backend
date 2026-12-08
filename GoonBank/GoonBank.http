@@ -54,6 +54,20 @@ Content-Type: application/json
 PUT {{HostAddress}}/api/Transaction/{{txId}}/execute
 Authorization: Bearer {{authToken}}
 
+### 6b. Create Transfer Transaction (by TargetAccountNo)
+# @name transfer
+POST {{HostAddress}}/api/Transaction
+Authorization: Bearer {{authToken}}
+Content-Type: application/json
+
+{
+  "sourceAccountId": "{{accountId}}",
+  "targetAccountNo": "00000000000000000000000000",
+  "amount": 100.00,
+  "transactionType": 0,
+  "description": "Transfer to recipient account number"
+}
+
 ### 7. View Account Transaction History
 GET {{HostAddress}}/api/Account/{{accountId}}/transactions
 Authorization: Bearer {{authToken}}

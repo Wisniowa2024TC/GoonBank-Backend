@@ -17,7 +17,7 @@ public class TransactionTests : IClassFixture<CustomWebApplicationFactory>
         _client = factory.CreateClient();
     }
 
-    private async Task<(string AccountId, string Token)> RegisterAndLoginAsync(string currency = "PLN")
+    private async Task<(string AccountId, string AccountNo, string Token)> RegisterAndLoginAsync(string currency = "PLN")
     {
         var email = $"tx_{Guid.NewGuid():N}@bank.com";
         var password = "TxPassword123!";
@@ -41,13 +41,13 @@ public class TransactionTests : IClassFixture<CustomWebApplicationFactory>
         });
         login.EnsureSuccessStatusCode();
         var auth = await login.Content.ReadFromJsonAsync<AuthResponse>();
-        return (auth!.AccountId, auth.Token);
+        return (auth!.AccountId, auth.AccountNo, auth.Token);
     }
 
     [Fact]
     public async Task Deposit_And_Withdrawal_Flow_Succeeds()
     {
-        var (accountId, token) = await RegisterAndLoginAsync();
+        var (accountId, _, token) = await RegisterAndLoginAsync();
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
         // 1. Create Deposit
@@ -61,9 +61,10 @@ public class TransactionTests : IClassFixture<CustomWebApplicationFactory>
         var createResp = await _client.PostAsJsonAsync("/api/Transaction", depReq);
         Assert.Equal(HttpStatusCode.Created, createResp.StatusCode);
         var tx = await createResp.Content.ReadFromJsonAsync<MoneyTransaction>();
+        Assert.Null(tx!.TargetAccountNo);
 
         // 2. Execute Deposit
-        var execResp = await _client.PutAsync($"/api/Transaction/{tx!.TransactionId}/execute", null);
+        var execResp = await _client.PutAsync($"/api/Transaction/{tx.TransactionId}/execute", null);
         Assert.Equal(HttpStatusCode.OK, execResp.StatusCode);
 
         // Verify balance = 500
@@ -81,9 +82,10 @@ public class TransactionTests : IClassFixture<CustomWebApplicationFactory>
         };
         var wResp = await _client.PostAsJsonAsync("/api/Transaction", wReq);
         var wTx = await wResp.Content.ReadFromJsonAsync<MoneyTransaction>();
+        Assert.Null(wTx!.TargetAccountNo);
 
         // Execute Withdrawal
-        var wExec = await _client.PutAsync($"/api/Transaction/{wTx!.TransactionId}/execute", null);
+        var wExec = await _client.PutAsync($"/api/Transaction/{wTx.TransactionId}/execute", null);
         Assert.Equal(HttpStatusCode.OK, wExec.StatusCode);
 
         // Verify balance = 300
@@ -95,7 +97,7 @@ public class TransactionTests : IClassFixture<CustomWebApplicationFactory>
     [Fact]
     public async Task Withdrawal_Overdraft_IsBlocked()
     {
-        var (accountId, token) = await RegisterAndLoginAsync();
+        var (accountId, _, token) = await RegisterAndLoginAsync();
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
         var wReq = new CreateTransactionRequest
@@ -113,10 +115,10 @@ public class TransactionTests : IClassFixture<CustomWebApplicationFactory>
     }
 
     [Fact]
-    public async Task Transfer_BetweenAccounts_Succeeds_Atomically()
+    public async Task Transfer_BetweenAccounts_ByAccountNo_Succeeds_Atomically()
     {
-        var (user1Id, user1Token) = await RegisterAndLoginAsync();
-        var (user2Id, user2Token) = await RegisterAndLoginAsync();
+        var (user1Id, _, user1Token) = await RegisterAndLoginAsync();
+        var (user2Id, user2AccountNo, user2Token) = await RegisterAndLoginAsync();
 
         // Deposit into user 1
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", user1Token);
@@ -131,11 +133,11 @@ public class TransactionTests : IClassFixture<CustomWebApplicationFactory>
         var depTx = await depResp.Content.ReadFromJsonAsync<MoneyTransaction>();
         await _client.PutAsync($"/api/Transaction/{depTx!.TransactionId}/execute", null);
 
-        // Transfer 400 from User 1 to User 2
+        // Transfer 400 from User 1 to User 2 using AccountNo
         var xferReq = new CreateTransactionRequest
         {
             SourceAccountId = user1Id,
-            TargetAccountId = user2Id,
+            TargetAccountNo = user2AccountNo,
             Amount = 400.00m,
             TransactionType = TransactionType.Transfer,
             Description = "Transfer to friend"
@@ -143,8 +145,9 @@ public class TransactionTests : IClassFixture<CustomWebApplicationFactory>
         var xferResp = await _client.PostAsJsonAsync("/api/Transaction", xferReq);
         Assert.Equal(HttpStatusCode.Created, xferResp.StatusCode);
         var xferTx = await xferResp.Content.ReadFromJsonAsync<MoneyTransaction>();
+        Assert.Equal(user2AccountNo, xferTx!.TargetAccountNo);
 
-        var execResp = await _client.PutAsync($"/api/Transaction/{xferTx!.TransactionId}/execute", null);
+        var execResp = await _client.PutAsync($"/api/Transaction/{xferTx.TransactionId}/execute", null);
         Assert.Equal(HttpStatusCode.OK, execResp.StatusCode);
 
         // Check user 1 balance = 600
@@ -152,24 +155,32 @@ public class TransactionTests : IClassFixture<CustomWebApplicationFactory>
         var acc1 = await acc1Resp.Content.ReadFromJsonAsync<AccountResponse>();
         Assert.Equal(600.00m, acc1!.Balance);
 
-        // Check user 2 balance = 400
+        // Check user 2 balance = 400 and recipient can view transaction & history
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", user2Token);
         var acc2Resp = await _client.GetAsync($"/api/Account/{user2Id}");
         var acc2 = await acc2Resp.Content.ReadFromJsonAsync<AccountResponse>();
         Assert.Equal(400.00m, acc2!.Balance);
+
+        var getTxResp = await _client.GetAsync($"/api/Transaction/{xferTx.TransactionId}");
+        Assert.Equal(HttpStatusCode.OK, getTxResp.StatusCode);
+
+        var historyResp = await _client.GetAsync($"/api/Account/{user2Id}/transactions");
+        Assert.Equal(HttpStatusCode.OK, historyResp.StatusCode);
+        var history = await historyResp.Content.ReadFromJsonAsync<List<MoneyTransaction>>();
+        Assert.Contains(history!, t => t.TransactionId == xferTx.TransactionId);
     }
 
     [Fact]
     public async Task Transfer_CrossCurrency_IsBlocked()
     {
-        var (user1Id, user1Token) = await RegisterAndLoginAsync("PLN");
-        var (user2Id, _) = await RegisterAndLoginAsync("EUR");
+        var (user1Id, _, user1Token) = await RegisterAndLoginAsync("PLN");
+        var (_, user2AccountNo, _) = await RegisterAndLoginAsync("EUR");
 
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", user1Token);
         var xferReq = new CreateTransactionRequest
         {
             SourceAccountId = user1Id,
-            TargetAccountId = user2Id,
+            TargetAccountNo = user2AccountNo,
             Amount = 100.00m,
             TransactionType = TransactionType.Transfer,
             Description = "Cross currency attempt"
@@ -179,10 +190,70 @@ public class TransactionTests : IClassFixture<CustomWebApplicationFactory>
     }
 
     [Fact]
+    public async Task Transfer_ToOwnAccountNo_IsBlocked()
+    {
+        var (userId, ownAccountNo, token) = await RegisterAndLoginAsync();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        var req = new CreateTransactionRequest
+        {
+            SourceAccountId = userId,
+            TargetAccountNo = ownAccountNo,
+            Amount = 50.00m,
+            TransactionType = TransactionType.Transfer,
+            Description = "Self transfer"
+        };
+
+        var resp = await _client.PostAsJsonAsync("/api/Transaction", req);
+        Assert.Equal(HttpStatusCode.BadRequest, resp.StatusCode);
+    }
+
+    [Fact]
+    public async Task Transfer_ToNonExistentAccountNo_IsBlocked()
+    {
+        var (userId, _, token) = await RegisterAndLoginAsync();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        var req = new CreateTransactionRequest
+        {
+            SourceAccountId = userId,
+            TargetAccountNo = "00000000000000000000000000",
+            Amount = 50.00m,
+            TransactionType = TransactionType.Transfer,
+            Description = "Unknown recipient"
+        };
+
+        var resp = await _client.PostAsJsonAsync("/api/Transaction", req);
+        Assert.Equal(HttpStatusCode.BadRequest, resp.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(TransactionType.Deposit)]
+    [InlineData(TransactionType.Withdrawal)]
+    public async Task Deposit_Or_Withdrawal_WithTargetAccountNo_IsBlocked(TransactionType type)
+    {
+        var (userId, _, token) = await RegisterAndLoginAsync();
+        var (_, otherAccountNo, _) = await RegisterAndLoginAsync();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        var req = new CreateTransactionRequest
+        {
+            SourceAccountId = userId,
+            TargetAccountNo = otherAccountNo,
+            Amount = 50.00m,
+            TransactionType = type,
+            Description = "Invalid target on deposit/withdrawal"
+        };
+
+        var resp = await _client.PostAsJsonAsync("/api/Transaction", req);
+        Assert.Equal(HttpStatusCode.BadRequest, resp.StatusCode);
+    }
+
+    [Fact]
     public async Task UserCannotCreateTransactionFromAnotherUsersAccount()
     {
-        var (user1Id, _) = await RegisterAndLoginAsync();
-        var (_, user2Token) = await RegisterAndLoginAsync();
+        var (user1Id, _, _) = await RegisterAndLoginAsync();
+        var (_, _, user2Token) = await RegisterAndLoginAsync();
 
         // User 2 attempts to initiate a transaction using User 1's source account
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", user2Token);
@@ -201,7 +272,7 @@ public class TransactionTests : IClassFixture<CustomWebApplicationFactory>
     [Fact]
     public async Task StatusTampering_DirectlyPatchingToCompleted_IsBlocked()
     {
-        var (accountId, token) = await RegisterAndLoginAsync();
+        var (accountId, _, token) = await RegisterAndLoginAsync();
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
         var req = new CreateTransactionRequest

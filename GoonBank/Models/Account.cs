@@ -15,7 +15,7 @@ public class Account
     public string Email { get; set; } = string.Empty;
 
     public DateOnly DateOfBirth { get; set; }
-    public string AccountNo { get; set; } = string.Empty;
+    public required string AccountNo { get; set; } = string.Empty;
     public string Currency { get; set; } = string.Empty;
     public decimal Balance { get; set; } = 0.00m;
     public AccountType AccountType { get; set; }
