@@ -8,6 +8,13 @@
     default_sni {$GOONBANK_HOST:localhost}
 }
 
+(goonbank_api) {
+    handle /goonbank/api/* {
+        uri strip_prefix /goonbank
+        reverse_proxy goonbank-api:8000
+    }
+}
+
 # Caddy only issues certificates for the hosts/IPs listed in the site address; a bare ":443"
 # gets none, so every handshake failed. GOONBANK_HOST is the address clients use (see .env).
 https://{$GOONBANK_HOST:localhost}, https://localhost {
@@ -16,11 +23,11 @@ https://{$GOONBANK_HOST:localhost}, https://localhost {
     log
     tls internal
 
-    handle /goonbank/api/* {
-        uri strip_prefix /goonbank
-        reverse_proxy goonbank-api:8000
-    }
-    
-        
-        
+    import goonbank_api
+}
+
+http://:8080 {
+    log
+
+    import goonbank_api
 }

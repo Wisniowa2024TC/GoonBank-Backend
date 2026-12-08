@@ -25,7 +25,7 @@ test_*.db*
 ## OS & Local
 .DS_Store
 Thumbs.db
-*.zip
+*.zipz
 .local/
 
 ## Local deployment config (see .env.example)

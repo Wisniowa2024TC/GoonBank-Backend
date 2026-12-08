@@ -21,6 +21,7 @@ services:
     restart: unless-stopped
     ports:
       - "443:443"
+      - "8080:8080"
     environment:
       # Host/IP the TLS certificate is issued for; set it in .env (see .env.example)
       - GOONBANK_HOST=${GOONBANK_HOST:-localhost}
