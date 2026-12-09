@@ -98,6 +98,28 @@ If you prefer pasting requests manually or using cURL/Raw JSON:
 
 ---
 
+### Step 6b: Create & Execute Transfer (by `targetAccountNo`)
+First register a second account (using Step 1 with a different email) and copy its `"accountNo"` from the response.
+
+- **Method:** `POST`
+- **URL:** `http://localhost:5001/api/Transaction`
+- **Headers:**
+  - `Authorization: Bearer <YOUR_TOKEN>`
+  - `Content-Type: application/json`
+- **Body (raw JSON):**
+```json
+{
+  "sourceAccountId": "<YOUR_ACCOUNT_ID>",
+  "targetAccountNo": "<RECIPIENT_ACCOUNT_NO>",
+  "amount": 250.00,
+  "transactionType": 0,
+  "description": "Rent payment"
+}
+```
+> **Response Note:** Copy the `"transactionId"` and execute it with `PUT /api/Transaction/<TRANSACTION_ID>/execute` (same as Step 5).
+
+---
+
 ### Step 7: Register BLIH Profile
 - **Method:** `POST`
 - **URL:** `http://localhost:5001/api/BlihProfile`
